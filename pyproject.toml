@@ -12,6 +12,7 @@ requires-python = ">=3.10"
 license = "MIT"
 dependencies = [
     "torch",
+    "numpy",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
