@@ -61,7 +61,10 @@ def visible(page):
 
 def test_toolbar_appears_with_javascript(page):
     assert page.locator("[data-toolbar]").is_visible()
-    assert page.locator("[data-results]").inner_text() == "3 findings"
+    assert (
+        page.locator("[data-results]").inner_text()
+        == "Showing 1–3 of 3 matching findings"
+    )
 
 
 def test_search_matches_evidence_and_actions(page):
@@ -74,7 +77,10 @@ def test_search_matches_evidence_and_actions(page):
     page.fill("[data-search]", "class rare")
     assert visible(page) == 1
 
-    assert page.locator("[data-results]").inner_text() == "1 of 3 findings"
+    assert (
+        page.locator("[data-results]").inner_text()
+        == "Showing 1–1 of 1 matching findings"
+    )
 
 
 def test_no_match_state_and_escape_clears(page):
@@ -127,3 +133,4 @@ def test_theme_toggle_overrides_system_preference(page):
 def test_slash_focuses_search(page):
     page.keyboard.press("/")
     assert page.evaluate("document.activeElement.id") == "finding-search"
+

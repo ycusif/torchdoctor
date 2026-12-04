@@ -1,3 +1,4 @@
+
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
@@ -24,6 +25,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "playwright",
+]
+
 [tool.setuptools.packages.find]
 include = ["torchdoctor*"]
 exclude = ["tests*", "data*"]
+
