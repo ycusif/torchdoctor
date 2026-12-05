@@ -2,32 +2,259 @@
 
 **Training diagnostics and health monitoring for PyTorch models.**
 
-TorchDoctor is a diagnostic toolkit for identifying training problems and dataset issues.
+TorchDoctor is a diagnostic toolkit for identifying training problems, monitoring model behavior, and detecting dataset issues during PyTorch development.
+
+It provides model-level monitoring, dataset analysis, and structured reports to help developers identify problems before they become harder to debug.
+
+[![PyPI version](https://badge.fury.io/py/torchdoctor.svg)](https://pypi.org/project/torchdoctor/)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-compatible-ee4c2c)](https://pytorch.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**Links:** [PyPI](https://pypi.org/project/torchdoctor/) · [GitHub](https://github.com/ycusif/torchdoctor) · [Live Demo](https://torchdoctor.streamlit.app)
+
+---
 
 ## Features
 
 ### Model diagnostics
-- Activation monitoring
-- Gradient health checks
-- Weight update monitoring
-- Training and validation loss monitoring
-- Numerical stability checks
-- Automatic optimizer-step tracking
+
+TorchDoctor provides a unified `Doctor` interface that attaches monitoring tools to a PyTorch model and optimizer.
+
+- **Activation monitoring:** Detect abnormal activation behavior.
+- **Gradient monitoring:** Inspect gradient health.
+- **Weight update monitoring:** Track optimizer-driven parameter updates.
+- **Loss monitoring:** Record training and validation losses.
+- **Numerical stability checks:** Detect non-finite numerical values.
+- **Optimizer-step tracking:** Automatically track optimizer steps through hooks.
 
 ### Dataset diagnostics
-- Duplicate sample detection
-- Class imbalance detection
-- Invalid label detection
-- Train/validation leakage detection
+
+`DatasetAnalyzer` checks dataset-level problems, including:
+
+- Duplicate sample detection.
+- Class imbalance detection.
+- Invalid label detection.
+- Train/validation leakage detection.
 
 ### Reporting
-- Structured diagnostic findings
-- INFO, WARNING, and CRITICAL severity levels
-- Plain-text reports
-- Interactive HTML reports
-- Evidence and suggested corrective actions
+
+- Structured diagnostic findings.
+- INFO, WARNING, and CRITICAL severity levels.
+- Plain-text reports.
+- Interactive HTML reports.
+- Evidence and suggested corrective actions.
+
+---
 
 ## Installation
 
+Install TorchDoctor from PyPI:
+
 ```bash
 pip install torchdoctor
+```
+
+PyTorch must also be installed. Follow the [official PyTorch installation instructions](https://pytorch.org/get-started/locally/) for your environment.
+
+## Quick Start
+
+Attach TorchDoctor to a model and optimizer:
+
+```python
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from torchdoctor import Doctor
+
+# Create a model.
+model = nn.Sequential(
+    nn.Linear(10, 32),
+    nn.ReLU(),
+    nn.Linear(32, 2)
+)
+
+optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+
+# Attach diagnostic monitors.
+doctor = Doctor(model, optimizer, every=10)
+doctor.attach()
+
+# Example training loop.
+for step in range(100):
+    x = torch.randn(32, 10)
+    y = torch.randint(0, 2, (32,))
+
+    optimizer.zero_grad()
+
+    predictions = model(x)
+    loss = F.cross_entropy(predictions, y)
+
+    loss.backward()
+    optimizer.step()
+
+    doctor.record_loss(train=loss.detach())
+
+# Inspect training health.
+print(doctor.health())
+print(doctor.report())
+
+# Remove monitoring hooks.
+doctor.remove()
+```
+
+`every` controls the monitoring frequency for activation, gradient, and weight-update checks. Loss and numerical monitoring use their own configured frequencies.
+
+TorchDoctor automatically tracks optimizer steps when an optimizer is supplied.
+
+You can also use `Doctor` as a context manager to ensure monitoring hooks are removed when the block exits:
+
+```python
+with Doctor(model, optimizer) as doctor:
+    # Your training loop here.
+    ...
+    print(doctor.report())
+```
+
+**Note:** If no optimizer is supplied, gradient and weight-update monitoring are disabled. In that configuration, call `doctor.step()` once per training iteration to advance the diagnostic clock.
+
+---
+
+## Dataset Analysis
+
+Use `DatasetAnalyzer` to inspect sample identifiers and labels.
+
+```python
+from torchdoctor import DatasetAnalyzer
+from torchdoctor.report import (
+    render_dataset_report,
+    render_html_report,
+)
+
+samples = [
+    f"image_{i:03d}"
+    for i in range(100)
+]
+
+labels = ["cat"] * 90 + ["dog"] * 10
+
+analyzer = DatasetAnalyzer(
+    samples=samples,
+    labels=labels,
+    allowed_labels=["cat", "dog"],
+)
+
+findings = analyzer.findings()
+
+# Print a dataset report.
+print(render_dataset_report(findings))
+
+# Generate an HTML report.
+html = render_html_report(findings)
+
+with open("dataset_report.html", "w", encoding="utf-8") as file:
+    file.write(html)
+```
+
+The analyzer returns structured findings that can be inspected programmatically or passed to the reporting utilities.
+
+---
+
+## Reports
+
+TorchDoctor supports both terminal and HTML reporting.
+
+### Plain-text report
+
+```python
+print(doctor.report())
+```
+
+### HTML report
+
+```python
+from torchdoctor.report import render_html_report
+
+html = render_html_report(doctor.findings())
+
+with open("training_report.html", "w", encoding="utf-8") as file:
+    file.write(html)
+```
+
+The HTML report provides interactive filtering, search, severity summaries, evidence, and suggested corrective actions.
+
+---
+
+## Interactive Demo
+
+Try TorchDoctor without setting up a local environment:
+
+**[Open the TorchDoctor Live Demo](https://torchdoctor.streamlit.app)**
+
+The demo includes four diagnostic scenarios:
+
+1. Healthy training.
+2. Exploding gradients.
+3. Numerical instability.
+4. Dataset problems.
+
+Each scenario demonstrates diagnostic findings and report generation.
+
+---
+
+## Project Structure
+
+```text
+torchdoctor/
+├── torchdoctor/
+│   ├── __init__.py
+│   ├── activations.py
+│   ├── core.py
+│   ├── datasets.py
+│   ├── doctor.py
+│   ├── gradients.py
+│   ├── losses.py
+│   ├── numerics.py
+│   ├── report.py
+│   └── updates.py
+│
+├── examples/
+│   ├── amp_check.py
+│   ├── amp_overflow_check.py
+│   ├── dataset_check.py
+│   ├── hook_test.py
+│   └── train_cnn.py
+│
+├── demo/
+│   └── app.py
+│
+├── tests/
+├── LICENSE
+└── README.md
+```
+
+---
+
+## Limitations
+
+- TorchDoctor is a diagnostic aid, not an automatic training repair system.
+- Findings should be interpreted in the context of the model, dataset, and training configuration.
+- Gradient and weight-update monitoring require an optimizer to be supplied to `Doctor`.
+- Dataset analysis depends on the sample identifiers and labels provided by the user.
+
+---
+
+## Contributing
+
+Contributions, bug reports, and feature suggestions are welcome.
+
+1. Fork the repository.
+2. Create a branch for your changes.
+3. Submit a pull request with a clear description of the changes.
+
+Repository: https://github.com/ycusif/torchdoctor
+
+## License
+
+TorchDoctor is released under the [MIT License](LICENSE).
