@@ -110,8 +110,22 @@ class DatasetAnalyzer:
             )
         ]
 
+    def _get_valid_labels(self):
+        """Return labels eligible for class-distribution analysis."""
+
+        return [
+            label
+            for label in self.labels
+            if label is not None
+            and (
+                self.allowed_labels is None
+                or label in self.allowed_labels
+            )
+        ]
+
     def _check_imbalance(self):
-        counts = Counter(self.labels)
+        valid_labels = self._get_valid_labels()
+        counts = Counter(valid_labels)
 
         if not counts:
             return []
@@ -184,7 +198,7 @@ class DatasetAnalyzer:
                 message="The dataset contains missing or unexpected labels.",
                 evidence={
                     "invalid_count": len(invalid),
-                    "invalid_values": list(set(invalid)),
+                    "invalid_values": list(dict.fromkeys(invalid)),
                 },
                 suggestions=[
                     "Inspect invalid labels.",
