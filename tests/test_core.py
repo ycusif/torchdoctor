@@ -392,3 +392,53 @@ def test_to_cpu_list_accepts_different_tensor_dtypes():
     ]
 
     assert to_cpu_list(tensors) == [1, 2.5]
+
+def test_remove_attempts_every_handle_when_one_fails():
+    class FakeHandle:
+        def __init__(self, should_fail=False):
+            self.should_fail = should_fail
+            self.removed = False
+
+        def remove(self):
+            self.removed = True
+            if self.should_fail:
+                raise RuntimeError("Removal failed")
+
+    monitor = DummyMonitor()
+
+    first = FakeHandle(should_fail=True)
+    second = FakeHandle()
+    third = FakeHandle()
+
+    monitor.handles.extend([first, second, third])
+
+    with pytest.raises(RuntimeError, match="Removal failed"):
+        monitor.remove()
+
+    assert first.removed
+    assert second.removed
+    assert third.removed
+    assert monitor.handles == []
+
+
+def test_merged_finding_evidence_is_independent():
+    original = make_finding(
+        evidence={"details": {"count": 3}}
+    )
+
+    merged = merge_findings([original])
+
+    original.evidence["details"]["count"] = 99
+
+    assert merged[0].evidence["details"]["count"] == 3
+
+
+def test_merged_finding_suggestions_are_independent():
+    original = make_finding()
+    original.suggestions = ["Original suggestion"]
+
+    merged = merge_findings([original])
+
+    original.suggestions.append("New suggestion")
+
+    assert merged[0].suggestions == ["Original suggestion"]

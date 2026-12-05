@@ -1,4 +1,5 @@
 
+import importlib
 import warnings
 
 import pytest
@@ -356,5 +357,131 @@ def test_remove_allows_reattachment():
 
     assert doctor._attached is True
     assert "losses" in doctor.monitors
+
+    doctor.remove()
+
+
+def test_attach_rolls_back_previous_monitors_when_later_monitor_fails(
+    monkeypatch,
+):
+    doctor_module = importlib.import_module("torchdoctor.doctor")
+    attached = []
+
+    class TrackingMonitor:
+        def __init__(self, *args, **kwargs):
+            self.removed = False
+
+        def attach(self):
+            attached.append(self)
+
+        def remove(self):
+            self.removed = True
+
+    class FailingMonitor(TrackingMonitor):
+        def attach(self):
+            raise RuntimeError("Attachment failed")
+
+    monkeypatch.setattr(
+        doctor_module, "ActivationMonitor", TrackingMonitor
+    )
+    monkeypatch.setattr(
+        doctor_module, "LossMonitor", FailingMonitor
+    )
+
+    doctor = Doctor(make_model(), checks=["activations", "losses"])
+
+    with pytest.raises(RuntimeError, match="Attachment failed"):
+        doctor.attach()
+
+    assert len(attached) == 1
+    assert attached[0].removed is True
+    assert doctor._attached is False
+
+
+def test_optimizer_hook_registration_rolls_back_pre_hook(monkeypatch):
+    model = make_model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    doctor = Doctor(model, optimizer, checks=["losses"])
+
+    removed = []
+
+    class FakeHandle:
+        def remove(self):
+            removed.append(True)
+
+    def fail_post_hook(callback):
+        raise RuntimeError("Post-hook registration failed")
+
+    monkeypatch.setattr(
+        optimizer,
+        "register_step_pre_hook",
+        lambda callback: FakeHandle(),
+    )
+    monkeypatch.setattr(
+        optimizer,
+        "register_step_post_hook",
+        fail_post_hook,
+    )
+
+    with pytest.raises(RuntimeError, match="Post-hook registration failed"):
+        doctor.attach()
+
+    assert removed == [True]
+    assert doctor._optimizer_handles == []
+    assert doctor._attached is False
+
+
+def test_remove_continues_when_monitor_cleanup_fails():
+    model = make_model()
+    doctor = Doctor(model, checks=["activations", "losses"])
+    doctor.attach()
+
+    monitors = list(doctor.monitors.values())
+    cleaned = []
+
+    def failing_remove():
+        raise RuntimeError("Cleanup failed")
+
+    def successful_remove():
+        cleaned.append(True)
+
+    monitors[0].remove = failing_remove
+    monitors[1].remove = successful_remove
+
+    with pytest.raises(RuntimeError, match="Cleanup failed"):
+        doctor.remove()
+
+    assert cleaned == [True]
+    assert doctor._attached is False
+    assert doctor._optimizer_handles == []
+
+
+def test_reattach_works_after_failed_attachment(monkeypatch):
+    doctor_module = importlib.import_module("torchdoctor.doctor")
+    original = doctor_module.LossMonitor
+    attempts = []
+
+    class FailingOnce(original):
+        def attach(self):
+            attempts.append(True)
+
+            if len(attempts) == 1:
+                raise RuntimeError("First attachment failed")
+
+            super().attach()
+
+    monkeypatch.setattr(doctor_module, "LossMonitor", FailingOnce)
+
+    doctor = Doctor(make_model(), checks=["losses"])
+
+    with pytest.raises(RuntimeError, match="First attachment failed"):
+        doctor.attach()
+
+    assert doctor._attached is False
+
+    doctor.attach()
+
+    assert doctor._attached is True
+    assert len(attempts) == 2
 
     doctor.remove()
