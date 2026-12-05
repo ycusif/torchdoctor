@@ -1,16 +1,13 @@
-"""Detector 6: find the FIRST layer that produced NaN or Inf.
 
-Plain PyTorch just says "loss is nan". Here we hook every leaf layer, record
-whether its output is finite, and in call order find the first layer that is
-not. Because forward hooks fire in execution order, that layer is where the
-problem started rather than where it spread to.
-"""
+"""Detector 6: find the first layer that produced NaN or Inf."""
+
 import torch
 
 from .core import Finding, Monitor, Severity
 
 
 def _tensors(obj):
+    """Recursively yield tensors from nested containers."""
     if isinstance(obj, torch.Tensor):
         yield obj
     elif isinstance(obj, (tuple, list)):
@@ -21,112 +18,177 @@ def _tensors(obj):
             yield from _tensors(item)
 
 
-def _all_finite(obj):
-    """Exact check: 0-dim bool tensor (True if everything is finite), or None.
+def _detach_tree(obj):
+    """Detach nested tensors without copying their underlying storage."""
+    if isinstance(obj, torch.Tensor):
+        return obj.detach()
+    if isinstance(obj, tuple):
+        return tuple(_detach_tree(item) for item in obj)
+    if isinstance(obj, list):
+        return [_detach_tree(item) for item in obj]
+    if isinstance(obj, dict):
+        return {key: _detach_tree(value) for key, value in obj.items()}
+    return obj
 
-    Reads every element, so it is only used once, after a failure was found.
-    """
-    flags = [torch.isfinite(t).all() for t in _tensors(obj) if t.is_floating_point()]
+
+def _all_finite(obj):
+    """Return a Python boolean, or None if no floating-point tensors exist."""
+    flags = [
+        torch.isfinite(t).all()
+        for t in _tensors(obj)
+        if t.is_floating_point()
+    ]
+
     if not flags:
         return None
-    return torch.stack([f.to(flags[0].device) for f in flags]).all()
+
+    devices = {flag.device for flag in flags}
+
+    if len(devices) == 1:
+        return bool(torch.stack(flags).all().cpu())
+
+    return all(bool(flag.cpu()) for flag in flags)
 
 
 def _cheap_finite(obj):
-    """Fast check used on every step: is the SUM of each tensor finite?
+    """Check every floating-point element and return a scalar boolean tensor."""
+    flags = []
 
-    A NaN or Inf anywhere makes the sum NaN or Inf, and a sum is one cheap pass
-    over the data (isfinite would allocate a mask first). We accumulate in
-    float32, so a sum only overflows for values near 1e30, which is already a
-    numerical failure. Returns a 0-dim bool tensor, or None if there is nothing
-    to check.
-    """
-    sums = []
-    for t in _tensors(obj):
-        if t.is_floating_point() and t.numel() > 0:
-            dtype = torch.float64 if t.dtype == torch.float64 else torch.float32
-            sums.append(t.sum(dtype=dtype))
-    if not sums:
+    for tensor in _tensors(obj):
+        if tensor.is_floating_point() and tensor.numel() > 0:
+            flags.append(torch.isfinite(tensor).all())
+
+    if not flags:
         return None
-    return torch.isfinite(torch.stack([x.to(sums[0].device).float() for x in sums])).all()
+
+    if len({flag.device for flag in flags}) == 1:
+        return torch.stack(flags).all()
+
+    return all(bool(flag.cpu()) for flag in flags)
 
 
 class NumericsMonitor(Monitor):
     def __init__(self, model, optimizer=None, clock=None, every=1):
         super().__init__(optimizer, clock, every)
+
         self.model = model
-        self.first_event = None   # {"step", "module", "input_finite"} of the FIRST failure
-        self.bad_steps = 0        # how many sampled steps had NaN/Inf somewhere
+        self.first_event = None
+        self.bad_steps = 0
         self.last_bad_step = None
-        self._pending = []      # (module name, output flag, inputs) in call order
+        self._pending = []
 
     def attach(self):
         if self.handles:
             return
+
         for name, module in self.model.named_modules():
-            if name and not any(True for _ in module.children()):   # leaf layers only
-                self.handles.append(module.register_forward_hook(self._make_hook(name)))
+            if name and not any(module.children()):
+                self.handles.append(
+                    module.register_forward_hook(self._make_hook(name))
+                )
+
         self._hook_optimizer()
 
     def _make_hook(self, name):
         def hook(module, inputs, output):
             if not module.training or not self._sampled():
                 return
+
             with torch.no_grad():
-                out_ok = _cheap_finite(output)
-                if out_ok is None:
+                output_ok = _cheap_finite(output)
+
+                if output_ok is None:
                     return
-                # Keep a reference to the inputs (no copy) so that, only if this
-                # layer turns out to be the first failure, we can check them exactly.
-                self._pending.append((name, out_ok, inputs))
+
+                self._pending.append(
+                    (name, output_ok, _detach_tree(inputs))
+                )
+
         return hook
 
     def end_step(self):
-        """Resolve all flags of this step with ONE sync, then keep the first bad one."""
+        """Resolve pending output checks in forward execution order."""
         if not self._pending:
             return
-        pending, self._pending = self._pending, []
+
+        pending = self._pending
+        self._pending = []
+
         flags = [flag for _, flag, _ in pending]
-        if len({f.device for f in flags}) == 1:
-            ok = torch.stack(flags).cpu().tolist()
+
+        if len({flag.device for flag in flags}) == 1:
+            results = torch.stack(flags).cpu().tolist()
         else:
-            ok = [bool(f.cpu()) for f in flags]
-        bad = [i for i, good in enumerate(ok) if not good]
-        if not bad:
+            results = [bool(flag.cpu()) for flag in flags]
+
+        first_bad = next(
+            (index for index, good in enumerate(results) if not good),
+            None,
+        )
+
+        if first_bad is None:
             return
+
         self.bad_steps += 1
         self.last_bad_step = self.clock.step
+
         if self.first_event is not None:
-            return    # once weights are corrupted, later failures are only consequences
-        name, _, inputs = pending[bad[0]]
-        in_flag = _all_finite(inputs)                 # exact, and only done once
+            return
+
+        name, _, inputs = pending[first_bad]
+        input_finite = _all_finite(inputs)
+
         self.first_event = {
             "step": self.clock.step,
             "module": name,
-            "input_finite": None if in_flag is None else bool(in_flag.cpu()),
+            "input_finite": input_finite,
         }
 
     def findings(self):
-        self.end_step()           # resolve flags from a step that is still in progress
-        e = self.first_event
-        if e is None:
+        # Preserve the original API: findings() resolves pending events.
+        self.end_step()
+
+        event = self.first_event
+
+        if event is None:
             return []
-        found = []
-        for _ in (e,):
-            if e["input_finite"] is False:
-                msg = (f"The first layer with NaN/Inf output was '{e['module']}', but its "
-                       f"input was already non-finite. The problem is in the data or in an "
-                       f"operation outside the layers.")
-                tips = ["Check the input data for NaN/Inf.",
-                        "Check operations outside nn.Modules (functional calls, loss terms)."]
-            else:
-                msg = (f"The first layer to produce NaN/Inf was '{e['module']}', "
-                       f"and its input was finite.")
-                tips = ["Look for overflow, log(0), division by zero or very large weights.",
-                        "Lower the learning rate or add gradient clipping.",
-                        "With mixed precision, check the loss scaling."]
-            found.append(Finding("first_nonfinite", Severity.CRITICAL, e["step"],
-                                 msg, e["module"], {"input_finite": e["input_finite"],
-                                                    "steps_affected": self.bad_steps}, tips,
-                                 occurrences=self.bad_steps, last_step=self.last_bad_step))
-        return found
+
+        if event["input_finite"] is False:
+            message = (
+                f"The first layer with NaN/Inf output was '{event['module']}', "
+                "but its input was already non-finite. The problem is in the "
+                "data or in an operation outside the layers."
+            )
+
+            suggestions = [
+                "Check the input data for NaN/Inf.",
+                "Check operations outside nn.Modules (functional calls, loss terms).",
+            ]
+        else:
+            message = (
+                f"The first layer to produce NaN/Inf was '{event['module']}', "
+                "and its input was finite."
+            )
+
+            suggestions = [
+                "Look for overflow, log(0), division by zero or very large weights.",
+                "Lower the learning rate or add gradient clipping.",
+                "With mixed precision, check the loss scaling.",
+            ]
+
+        return [
+            Finding(
+                "first_nonfinite",
+                Severity.CRITICAL,
+                event["step"],
+                message,
+                event["module"],
+                {
+                    "input_finite": event["input_finite"],
+                    "steps_affected": self.bad_steps,
+                },
+                suggestions,
+                occurrences=self.bad_steps,
+                last_step=self.last_bad_step,
+            )
+        ]

@@ -1,4 +1,9 @@
 
+
+"""Activation monitoring for common PyTorch activation layers."""
+
+from collections import deque
+
 import torch
 import torch.nn as nn
 
@@ -22,6 +27,12 @@ class ActivationMonitor(Monitor):
             every=every,
         )
 
+        if max_history < 1:
+            raise ValueError("max_history must be >= 1.")
+
+        if zero_tol < 0:
+            raise ValueError("zero_tol must be >= 0.")
+
         self.model = model
         self.layer_types = layer_types
         self.max_history = max_history
@@ -42,7 +53,9 @@ class ActivationMonitor(Monitor):
         for name, module in self.model.named_modules():
             if isinstance(module, self.layer_types):
                 self.handles.append(
-                    module.register_forward_hook(self._make_hook(name))
+                    module.register_forward_hook(
+                        self._make_hook(name)
+                    )
                 )
 
         self._hook_optimizer()
@@ -68,35 +81,59 @@ class ActivationMonitor(Monitor):
             if not self._sampled():
                 return
 
-            out = output.detach()
-            inactive = out.abs() <= self.zero_tol
+            with torch.no_grad():
+                out = output.detach()
 
-            record = {
-                "step": self.clock.step,
-                "zero_rate": inactive.float().mean().item(),
-                "mean": out.float().mean().item(),
-                "finite": bool(torch.isfinite(out).all().item()),
-            }
+                if out.numel() == 0:
+                    return
 
-            records = self.history.setdefault(name, [])
-            records.append(record)
+                # Calculate statistics on-device and transfer together.
+                flat = out.reshape(-1)
 
-            if len(records) > self.max_history:
-                del records[0]
+                finite = torch.isfinite(flat)
+                inactive = flat.abs() <= self.zero_tol
 
-            self.observations[name] = self.observations.get(name, 0) + 1
+                stats = torch.stack([
+                    inactive.float().mean(),
+                    flat.float().mean(),
+                    finite.all().float(),
+                ]).cpu().tolist()
 
-            if out.ndim >= 2:
-                per_channel = inactive.transpose(0, 1).reshape(
-                    inactive.shape[1], -1
+                records = self.history.setdefault(
+                    name,
+                    deque(maxlen=self.max_history),
                 )
 
-                current = per_channel.all(dim=1).cpu()
-                previous = self._channel_inactive.get(name)
+                records.append({
+                    "step": self.clock.step,
+                    "zero_rate": stats[0],
+                    "mean": stats[1],
+                    "finite": bool(stats[2]),
+                })
 
-                if previous is None or previous.shape != current.shape:
-                    self._channel_inactive[name] = current
-                else:
-                    self._channel_inactive[name] = previous & current
+                self.observations[name] = (
+                    self.observations.get(name, 0) + 1
+                )
+
+                if out.ndim >= 2:
+                    per_channel = (
+                        out.abs() <= self.zero_tol
+                    ).transpose(0, 1).reshape(
+                        out.shape[1], -1
+                    )
+
+                    current = per_channel.all(dim=1).cpu()
+                    previous = self._channel_inactive.get(name)
+
+                    if (
+                        previous is None
+                        or previous.shape != current.shape
+                    ):
+                        self._channel_inactive[name] = current
+                    else:
+                        self._channel_inactive[name] = (
+                            previous & current
+                        )
 
         return hook
+
