@@ -10,8 +10,19 @@ description = "Training diagnostics and health monitoring for PyTorch models"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
+authors = [
+    { name = "Youssef Amin" },
+]
+keywords = [
+    "pytorch",
+    "deep-learning",
+    "machine-learning",
+    "training",
+    "diagnostics",
+    "monitoring",
+]
 dependencies = [
-    "torch",
+    "torch>=2.0",
     "numpy",
 ]
 classifiers = [
@@ -20,11 +31,13 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ycusif/torchdoctor"
+Repository = "https://github.com/ycusif/torchdoctor"
+Issues = "https://github.com/ycusif/torchdoctor/issues"
 
 [project.optional-dependencies]
 test = [
@@ -35,4 +48,3 @@ test = [
 [tool.setuptools.packages.find]
 include = ["torchdoctor*"]
 exclude = ["tests*", "data*"]
-
