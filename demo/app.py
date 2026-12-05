@@ -64,12 +64,16 @@ st.markdown(
     /* Keep the Streamlit header visible.
        It contains the sidebar expand/collapse control. */
     [data-testid="stHeader"] {
-        background: transparent;
+        background: transparent !important;
+        visibility: visible !important;
+        display: flex !important;
     }
 
-    /* Hide the toolbar without hiding the sidebar toggle. */
+    /* Keep the toolbar visible. */
     [data-testid="stToolbar"] {
-        display: none !important;
+        visibility: visible !important;
+        display: flex !important;
+        opacity: 1 !important;
     }
 
     #MainMenu, footer {
