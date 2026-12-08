@@ -1,5 +1,5 @@
 
-"""Measure TorchDoctor training overhead against an unmonitored baseline."""
+"""Measure TorchDoctor gradient and update monitoring overhead."""
 
 import argparse
 import statistics
@@ -12,18 +12,28 @@ from torchdoctor import Doctor
 
 
 class BenchmarkModel(nn.Module):
-    def __init__(self):
+    def __init__(self, width=512):
         super().__init__()
+
         self.network = nn.Sequential(
-            nn.Linear(256, 512),
+            nn.Linear(256, width),
             nn.ReLU(),
-            nn.Linear(512, 256),
+            nn.Linear(width, width // 2),
             nn.ReLU(),
-            nn.Linear(256, 10),
+            nn.Linear(width // 2, 10),
         )
 
     def forward(self, x):
         return self.network(x)
+
+
+MODES = {
+    "baseline": (None, 1),
+    "gradients": (["gradients"], 1),
+    "updates": (["updates"], 1),
+    "combined-1": (["gradients", "updates"], 1),
+    "combined-10": (["gradients", "updates"], 10),
+}
 
 
 def synchronize(device):
@@ -31,7 +41,7 @@ def synchronize(device):
         torch.cuda.synchronize(device)
 
 
-def train_step(model, optimizer, criterion, inputs, targets, doctor=None):
+def train_step(model, optimizer, criterion, inputs, targets):
     optimizer.zero_grad(set_to_none=True)
 
     predictions = model(inputs)
@@ -40,60 +50,50 @@ def train_step(model, optimizer, criterion, inputs, targets, doctor=None):
     loss.backward()
     optimizer.step()
 
-    if doctor is not None:
-        doctor.record_loss(train=loss)
 
-
-def benchmark_once(device, mode, steps, warmup):
+def benchmark_once(device, mode, width, steps, warmup):
     torch.manual_seed(42)
 
-    model = BenchmarkModel().to(device)
+    model = BenchmarkModel(width).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     criterion = nn.CrossEntropyLoss()
 
     inputs = torch.randn(128, 256, device=device)
     targets = torch.randint(0, 10, (128,), device=device)
 
+    checks, interval = MODES[mode]
+
     doctor = None
 
-    if mode != "baseline":
-        interval = 1 if mode == "every-1" else 10
-
-        options = {
-            name: {"every": interval}
-            for name in (
-                "activations",
-                "gradients",
-                "updates",
-                "losses",
-                "numerics",
-            )
-        }
-
+    if checks is not None:
         doctor = Doctor(
             model,
             optimizer,
             every=interval,
-            options=options,
+            checks=checks,
         )
         doctor.attach()
 
     try:
         for _ in range(warmup):
             train_step(
-                model, optimizer, criterion, inputs, targets, doctor
+                model, optimizer, criterion, inputs, targets
             )
 
         synchronize(device)
+
         start = time.perf_counter()
 
         for _ in range(steps):
             train_step(
-                model, optimizer, criterion, inputs, targets, doctor
+                model, optimizer, criterion, inputs, targets
             )
 
         synchronize(device)
-        return time.perf_counter() - start
+
+        elapsed = time.perf_counter() - start
+
+        return elapsed
 
     finally:
         if doctor is not None:
@@ -104,19 +104,24 @@ def main():
     parser = argparse.ArgumentParser(
         description="Benchmark TorchDoctor monitoring overhead."
     )
+
     parser.add_argument(
         "--device",
         default="cuda" if torch.cuda.is_available() else "cpu",
     )
+
+    parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--steps", type=int, default=200)
-    parser.add_argument("--warmup", type=int, default=20)
+    parser.add_argument("--warmup", type=int, default=30)
     parser.add_argument("--repeats", type=int, default=5)
+
     args = parser.parse_args()
 
+    if args.width < 2:
+        parser.error("width must be at least 2")
+
     if args.steps < 1 or args.warmup < 0 or args.repeats < 1:
-        parser.error(
-            "steps and repeats must be positive; warmup cannot be negative"
-        )
+        parser.error("invalid benchmark parameters")
 
     try:
         device = torch.device(args.device)
@@ -124,54 +129,82 @@ def main():
         parser.error(f"invalid device: {args.device}")
 
     if device.type not in ("cpu", "cuda"):
-        parser.error("only CPU and CUDA devices are supported")
+        parser.error("only CPU and CUDA are supported")
 
     if device.type == "cuda" and not torch.cuda.is_available():
-        parser.error("CUDA was requested but is unavailable")
+        parser.error("CUDA is unavailable")
 
-    if device.type == "cuda" and device.index is not None:
-        if device.index >= torch.cuda.device_count():
-            parser.error(f"CUDA device {device.index} does not exist")
+    if device.type == "cuda":
+        if device.index is not None:
+            if device.index >= torch.cuda.device_count():
+                parser.error("CUDA device does not exist")
 
-    modes = ("baseline", "every-1", "every-10")
-    results = {}
+        print(f"GPU: {torch.cuda.get_device_name(device)}")
+    else:
+        print(f"Device: {device}")
 
-    print(f"Device: {device}")
-    print(f"Steps per run: {args.steps}")
-    print(f"Warmup steps: {args.warmup}")
-    print(f"Repeats: {args.repeats}\n")
+    print(f"Model width: {args.width}")
+    print(f"Steps: {args.steps}")
+    print(f"Warmup: {args.warmup}")
+    print(f"Repeats: {args.repeats}")
+    print()
 
-    for mode in modes:
-        timings = []
+    timings = {mode: [] for mode in MODES}
 
-        for _ in range(args.repeats):
+    # Rotate execution order between repeats to reduce ordering bias.
+    modes = list(MODES)
+
+    for repeat in range(args.repeats):
+        shift = repeat % len(modes)
+        ordered_modes = modes[shift:] + modes[:shift]
+
+        for mode in ordered_modes:
             elapsed = benchmark_once(
-                device, mode, args.steps, args.warmup
+                device=device,
+                mode=mode,
+                width=args.width,
+                steps=args.steps,
+                warmup=args.warmup,
             )
-            timings.append(elapsed)
 
-        median_time = statistics.median(timings)
+            timings[mode].append(elapsed)
 
-        results[mode] = {
-            "seconds": median_time,
-            "steps_per_second": args.steps / median_time,
-        }
+    results = {
+        mode: statistics.median(values)
+        for mode, values in timings.items()
+    }
 
-    baseline = results["baseline"]["seconds"]
+    baseline = results["baseline"]
 
-    print(f"{'Mode':<15} {'Time (s)':>12} {'Steps/s':>12} {'Overhead':>12}")
-    print("-" * 55)
+    print()
+    print(
+        f"{'Mode':<16}"
+        f"{'ms/step':>12}"
+        f"{'Added ms':>12}"
+        f"{'Overhead':>12}"
+    )
+
+    print("-" * 52)
 
     for mode in modes:
-        result = results[mode]
-        overhead = (result["seconds"] / baseline - 1) * 100
+        elapsed = results[mode]
+
+        ms_per_step = elapsed / args.steps * 1000
+        added_ms = (elapsed - baseline) / args.steps * 1000
+        overhead = (elapsed / baseline - 1) * 100
 
         print(
-            f"{mode:<15} "
-            f"{result['seconds']:>12.3f} "
-            f"{result['steps_per_second']:>12.2f} "
+            f"{mode:<16}"
+            f"{ms_per_step:>12.3f}"
+            f"{added_ms:>12.3f}"
             f"{overhead:>11.1f}%"
         )
+
+    print("\nIndividual repeat timings (seconds):")
+
+    for mode in modes:
+        values = ", ".join(f"{v:.3f}" for v in timings[mode])
+        print(f"{mode:<16} {values}")
 
 
 if __name__ == "__main__":
