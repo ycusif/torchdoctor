@@ -1,6 +1,5 @@
 
 import copy
-import dataclasses
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -63,13 +62,17 @@ class Clock:
 
 
 def to_cpu_list(tensors):
-    if not tensors:
-        return []
+    """Transfer scalars once per device/dtype, preserving order and precision."""
+    groups = {}
+    for index, tensor in enumerate(tensors):
+        groups.setdefault((tensor.device, tensor.dtype), []).append((index, tensor))
 
-    if len({tensor.device for tensor in tensors}) == 1:
-        return torch.stack(tensors).cpu().tolist()
-
-    return [tensor.cpu().item() for tensor in tensors]
+    values = [None] * len(tensors)
+    for group in groups.values():
+        converted = torch.stack([tensor for _, tensor in group]).cpu().tolist()
+        for (index, _), value in zip(group, converted):
+            values[index] = value
+    return values
 
 
 class Monitor:

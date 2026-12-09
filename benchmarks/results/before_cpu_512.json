@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "recorded_at_utc": "2026-12-09T05:47:32.683160+00:00",
+    "python": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "torch": "2.11.0+cu128",
+    "cuda_runtime": "12.8",
+    "device": "cpu",
+    "device_name": "CPU",
+    "threads": 1,
+    "interop_threads": 14,
+    "deterministic_algorithms": false,
+    "float32_matmul_precision": "highest",
+    "git_revision": "5ce3ee3a6afcef0fb1c9cea5e94cf0434394553a",
+    "git_status": "M benchmarks/benchmark_overhead.py",
+    "source_sha256": {
+      "torchdoctor/__init__.py": "6d61640c9a9950d043a41985ea176ae1c3d505e7fbdbc3efb08b32d8305773e4",
+      "torchdoctor/activations.py": "3c6f68e197b5335d3207cc3b6e9bddba019cace82967b575f6244cd287fbf214",
+      "torchdoctor/core.py": "33433465eae56827de322c94adeac606bd641bd23d36477aeebc6e83895eb2e8",
+      "torchdoctor/datasets.py": "ed72897a5662d1692a800f1ff61e414976619dbff9f48448b89e04a1579c3eed",
+      "torchdoctor/doctor.py": "a4260324d26483f270e9a98d458d3baf03d2bc355784732326f23776f21f1a0d",
+      "torchdoctor/gradients.py": "7cd0f8720f435056a93598db6d98b3d34bc0e5473de7bb57f822f409b751f347",
+      "torchdoctor/losses.py": "1d4d443198eb1b5573ee6d8a90389608f7d5e54e5fef6255cfea60a2e334a23c",
+      "torchdoctor/numerics.py": "d7914418827d8cc07a407eeebf58d611c542a033da7aabf84f13d38d9e9a9ec8",
+      "torchdoctor/report.py": "cf3f1cc0c4b9ba69e0e088a0bb1ba511ecc986d1ef297a2a1459eb1d996dcb81",
+      "torchdoctor/updates.py": "43331b6c746e482a00095213988a34585efbe173eefabbee5f984543baba737e"
+    }
+  },
+  "config": {
+    "width": 512,
+    "batch_size": 128,
+    "steps": 100,
+    "warmup": 20,
+    "repeats": 5,
+    "seed": 42,
+    "threads": 1,
+    "modes": [
+      "baseline",
+      "gradients",
+      "updates",
+      "combined-1",
+      "combined-10",
+      "all-10"
+    ]
+  },
+  "results": {
+    "baseline": {
+      "seconds": [
+        0.5946797000005972,
+        0.7522961000004216,
+        0.6074437999996007,
+        0.6552860000001601,
+        0.6034841999999117
+      ],
+      "median_ms_per_step": 6.074437999996007,
+      "min_ms_per_step": 5.946797000005972,
+      "max_ms_per_step": 7.522961000004216,
+      "overhead_percent": 0.0
+    },
+    "gradients": {
+      "seconds": [
+        0.8081443999999465,
+        0.7954853000001094,
+        0.904601599999296,
+        0.8976421999996091,
+        0.8249524000002566
+      ],
+      "median_ms_per_step": 8.249524000002566,
+      "min_ms_per_step": 7.954853000001094,
+      "max_ms_per_step": 9.04601599999296,
+      "overhead_percent": 35.80719730793183
+    },
+    "updates": {
+      "seconds": [
+        0.7188347999999678,
+        0.6699705999999424,
+        0.7671614999999292,
+        0.6987752000004548,
+        0.6323360000005778
+      ],
+      "median_ms_per_step": 6.987752000004548,
+      "min_ms_per_step": 6.323360000005778,
+      "max_ms_per_step": 7.671614999999292,
+      "overhead_percent": 15.035366234853997
+    },
+    "combined-1": {
+      "seconds": [
+        0.8643756000001304,
+        0.8768509000001359,
+        1.077121199999965,
+        0.9007972999997946,
+        0.8512909999999465
+      ],
+      "median_ms_per_step": 8.768509000001359,
+      "min_ms_per_step": 8.512909999999465,
+      "max_ms_per_step": 10.77121199999965,
+      "overhead_percent": 44.35095065596393
+    },
+    "combined-10": {
+      "seconds": [
+        0.6409483999996155,
+        0.6497840000001815,
+        0.712285100000372,
+        0.6522329999997964,
+        0.71188390000043
+      ],
+      "median_ms_per_step": 6.5223299999979645,
+      "min_ms_per_step": 6.409483999996155,
+      "max_ms_per_step": 7.12285100000372,
+      "overhead_percent": 7.37338993339387
+    },
+    "all-10": {
+      "seconds": [
+        0.8032242999997834,
+        0.8912828000002264,
+        0.8790347000003749,
+        0.8739080999994258,
+        0.8341299000003346
+      ],
+      "median_ms_per_step": 8.739080999994258,
+      "min_ms_per_step": 8.032242999997834,
+      "max_ms_per_step": 8.912828000002264,
+      "overhead_percent": 43.86649431601741
+    }
+  }
+}

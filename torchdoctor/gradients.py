@@ -68,7 +68,8 @@ class GradientMonitor(Monitor):
         numels = []
         norms = []
         absmaxs = []
-        finites = []
+        complex_finites = []
+        complex_names = []
 
         with torch.no_grad():
             for name, parameter in self.model.named_parameters():
@@ -83,11 +84,9 @@ class GradientMonitor(Monitor):
 
                 # Keep float64 gradients in float64 to avoid overflow caused
                 # solely by converting a finite gradient to float32.
-                dtype = (
-                    torch.float64
-                    if gradient.dtype == torch.float64
-                    else torch.float32
-                )
+                dtype = gradient.dtype
+                if not gradient.is_complex() and dtype != torch.float64:
+                    dtype = torch.float32
                 gradient = gradient.detach().to(dtype=dtype)
 
                 names.append(name)
@@ -95,19 +94,21 @@ class GradientMonitor(Monitor):
 
                 norms.append(torch.linalg.vector_norm(gradient))
                 absmaxs.append(gradient.abs().max())
-                finites.append(torch.isfinite(gradient).all())
+                if gradient.is_complex():
+                    # Complex magnitudes can overflow even when both components
+                    # are finite, so keep an explicit component check here.
+                    complex_names.append(name)
+                    complex_finites.append(torch.isfinite(gradient).all())
 
             if not names:
                 return
 
-            # Stack compatible scalar statistics and transfer them together.
-            norm_tensor = torch.stack(norms)
-            absmax_tensor = torch.stack(absmaxs)
-            finite_tensor = torch.stack(finites)
-
-            norm_values = norm_tensor.cpu().tolist()
-            absmax_values = absmax_tensor.cpu().tolist()
-            finite_values = finite_tensor.cpu().tolist()
+            # Real absmax is non-finite iff an element is non-finite. Reuse it
+            # instead of allocating a full-size isfinite mask for each gradient.
+            values = to_cpu_list(norms + absmaxs)
+            norm_values = values[:len(names)]
+            absmax_values = values[len(names):]
+            complex_finite = dict(zip(complex_names, to_cpu_list(complex_finites)))
 
         params = {}
 
@@ -120,9 +121,8 @@ class GradientMonitor(Monitor):
                 "absmax": absmax,
             }
 
-        global_norm = math.sqrt(
-            sum(value["norm"] ** 2 for value in params.values())
-        )
+        # hypot avoids Python overflow when squaring large finite norms.
+        global_norm = math.hypot(*(value["norm"] for value in params.values()))
 
         self.history.append({
             "step": self.clock.step,
@@ -130,8 +130,8 @@ class GradientMonitor(Monitor):
             "global_norm": global_norm,
             "nonfinite": [
                 name
-                for name, finite in zip(names, finite_values)
-                if not finite
+                for name, absmax in zip(names, absmax_values)
+                if not complex_finite.get(name, math.isfinite(absmax))
             ],
         })
 

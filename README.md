@@ -245,6 +245,66 @@ torchdoctor/
 
 ---
 
+## Monitoring behavior and performance
+
+Gradient checks run immediately before `optimizer.step()`, so they see accumulated
+and already-clipped gradients. Sparse gradients are skipped. Real half/bfloat16
+gradients are reduced in float32; float64 and complex gradients retain their
+precision. Update checks inspect floating-point weight tensors with gradients
+and more than one dimension; biases and complex weights are excluded.
+
+Scalar statistics are batched by device and dtype before transfer to the CPU.
+This avoids stacking tensors on different devices and preserves float64 and
+integer precision. CPU, single-CUDA-device, and mixed CPU/CUDA regression tests
+are included. **Multi-GPU execution has not been verified** on the development
+machine; the two-GPU test skips unless two CUDA devices are available. Distributed
+training and compiled models are not validated by these tests.
+
+`every=10` samples activations, gradients and updates every ten optimizer steps.
+Numerical checks still run every step by default. To sample those too:
+
+```python
+doctor = Doctor(model, optimizer, every=10,
+                options={"numerics": {"every": 10}})
+```
+
+Sampling can miss transient problems. Update snapshots temporarily consume memory
+proportional to eligible weights. Numerical checks retain detached input storage
+until `step()` or `findings()` resolves pending checks; `remove()` releases it.
+Use the context manager to clean up after training errors. Removing a monitor
+discards unfinished checks and snapshots, while completed history remains.
+
+With AMP, a skipped optimizer step does not advance the diagnostic clock or
+collect gradient/update statistics. Resolve pending numerical observations with
+`doctor.findings()` when inspecting such a skipped step. Input attribution uses
+detached references, so later in-place mutations can affect reported input
+finiteness. Numerical output checks currently inspect floating-point tensors,
+not complex outputs. Functional operations outside leaf modules are not hooked.
+
+## Tests and reproducible benchmarks
+
+From the repository root, with the intended Python environment active:
+
+```bash
+python -m pip install -e ".[test]"
+python -m playwright install chromium
+python -m pytest -q
+python -m benchmarks.benchmark_overhead --device cpu --width 512 --steps 100 --warmup 20 --repeats 5 --threads 1 --seed 42 --json benchmarks/results/local_cpu.json
+```
+
+On Windows without an activated environment, substitute
+`.\.venv\Scripts\python.exe` for `python`. CUDA tests skip when CUDA is unavailable;
+browser tests skip locally if Chromium cannot start. Set
+`TORCHDOCTOR_REQUIRE_BROWSER=1` to require browser tests; CI does this and runs
+Python 3.10, 3.12 and 3.13. Timing is not a CI pass/fail threshold.
+
+See [the benchmark guide](benchmarks/README.md) for CUDA commands, measurement
+boundaries, raw before/after results, and limitations. See
+[the verification report](docs/verification-2026-12-09.md) for this change's
+validation evidence.
+
+---
+
 ## Contributing
 
 Contributions, bug reports, and feature suggestions are welcome.

@@ -3,7 +3,7 @@
 
 import torch
 
-from .core import Finding, Monitor, Severity
+from .core import Finding, Monitor, Severity, to_cpu_list
 
 
 def _tensors(obj):
@@ -64,7 +64,7 @@ def _cheap_finite(obj):
     if len({flag.device for flag in flags}) == 1:
         return torch.stack(flags).all()
 
-    return all(bool(flag.cpu()) for flag in flags)
+    return torch.tensor(all(to_cpu_list(flags)), dtype=torch.bool)
 
 
 class NumericsMonitor(Monitor):
@@ -82,12 +82,17 @@ class NumericsMonitor(Monitor):
             return
 
         for name, module in self.model.named_modules():
-            if name and not any(module.children()):
+            if not any(module.children()):
                 self.handles.append(
-                    module.register_forward_hook(self._make_hook(name))
+                    module.register_forward_hook(self._make_hook(name or "<root>"))
                 )
 
         self._hook_optimizer()
+
+    def remove(self):
+        # Do not keep activation storage alive after an interrupted iteration.
+        self._pending.clear()
+        super().remove()
 
     def _make_hook(self, name):
         def hook(module, inputs, output):
@@ -116,10 +121,7 @@ class NumericsMonitor(Monitor):
 
         flags = [flag for _, flag, _ in pending]
 
-        if len({flag.device for flag in flags}) == 1:
-            results = torch.stack(flags).cpu().tolist()
-        else:
-            results = [bool(flag.cpu()) for flag in flags]
+        results = to_cpu_list(flags)
 
         first_bad = next(
             (index for index, good in enumerate(results) if not good),

@@ -9,6 +9,7 @@ Large ratios can indicate possible training instability. They are evidence,
 not proof, of an excessive learning rate.
 """
 
+import math
 from collections import deque
 from statistics import median
 
@@ -52,6 +53,11 @@ class UpdateMonitor(Monitor):
 
         self._hook_optimizer()
 
+    def remove(self):
+        # An optimizer exception may prevent the post-step hook from running.
+        self._snapshot = None
+        super().remove()
+
     def before_optimizer_step(self):
         """Snapshot eligible parameters on sampled steps."""
         self._snapshot = None
@@ -72,8 +78,9 @@ class UpdateMonitor(Monitor):
 
     def after_optimizer_step(self):
         """Measure relative parameter changes after an optimizer step."""
-        if not self._snapshot:
-            self._snapshot = None
+        snapshot = self._snapshot
+        self._snapshot = None
+        if not snapshot:
             return
 
         names = []
@@ -82,20 +89,24 @@ class UpdateMonitor(Monitor):
         with torch.no_grad():
             params = dict(self.model.named_parameters())
 
-            for name, old in self._snapshot.items():
+            for name, old in snapshot.items():
                 current = params.get(name)
 
                 # Parameters may have been removed or replaced.
-                if current is None or current.shape != old.shape:
+                if (
+                    current is None
+                    or current.shape != old.shape
+                    or current.device != old.device
+                    or current.dtype != old.dtype
+                ):
                     continue
 
-                current = current.detach()
+                dtype = torch.float64 if old.dtype == torch.float64 else torch.float32
+                current = current.detach().to(dtype=dtype)
+                old = old.to(dtype=dtype)
 
-                delta = torch.linalg.vector_norm(
-                    current.float() - old.float()
-                )
-
-                size = torch.linalg.vector_norm(old.float())
+                delta = torch.linalg.vector_norm(current - old)
+                size = torch.linalg.vector_norm(old)
 
                 names.append(name)
                 ratios.append(delta / (size + 1e-12))
@@ -108,8 +119,6 @@ class UpdateMonitor(Monitor):
                 "ratios": dict(zip(names, values)),
             })
 
-        self._snapshot = None
-
     def findings(self):
         found = []
 
@@ -119,7 +128,7 @@ class UpdateMonitor(Monitor):
             finite = {
                 name: value
                 for name, value in record["ratios"].items()
-                if value == value and value != float("inf")
+                if math.isfinite(value)
             }
 
             if not finite:

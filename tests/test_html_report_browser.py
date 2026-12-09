@@ -5,6 +5,8 @@ Skipped automatically when Playwright or a Chromium build is unavailable:
     pip install playwright && playwright install chromium
 """
 
+import os
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -22,6 +24,8 @@ def browser():
         try:
             b = p.chromium.launch()
         except Exception as exc:
+            if os.environ.get("TORCHDOCTOR_REQUIRE_BROWSER") == "1":
+                raise
             pytest.skip(f"Chromium unavailable: {exc}")
         yield b
         b.close()
