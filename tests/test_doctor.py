@@ -262,6 +262,43 @@ def test_findings_returns_merged_findings():
     doctor.remove()
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_validation_loss_affects_findings_health_and_report(bad_value):
+    model = make_model()
+    doctor = Doctor(model, checks=["losses"])
+    doctor.attach()
+
+    doctor.record_loss(val=bad_value)
+
+    findings = doctor.findings()
+    finding = next(f for f in findings if f.code == "nonfinite_validation_loss")
+    report = doctor.report()
+
+    assert finding.severity == Severity.CRITICAL
+    assert doctor.health() == "CRITICAL"
+    assert "Training health: CRITICAL" in report
+    assert "[CRIT] nonfinite_validation_loss" in report
+    assert "Validation loss is" in report
+
+    doctor.remove()
+
+
+def test_finite_validation_loss_keeps_doctor_healthy():
+    model = make_model()
+    doctor = Doctor(model, checks=["losses"])
+    doctor.attach()
+
+    doctor.record_loss(val=1.25)
+
+    assert "nonfinite_validation_loss" not in {
+        finding.code for finding in doctor.findings()
+    }
+    assert doctor.health() == "GOOD"
+    assert "Training health: GOOD" in doctor.report()
+
+    doctor.remove()
+
+
 def test_health_reports_healthy_model():
     model = make_model()
     doctor = Doctor(model, checks=["losses"])

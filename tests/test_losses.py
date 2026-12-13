@@ -36,6 +36,31 @@ def test_nonfinite_training_loss_is_critical(bad_value):
     )
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_validation_loss_is_critical(bad_value):
+    monitor = LossMonitor()
+
+    monitor.record(val=bad_value)
+
+    finding = next(
+        f for f in monitor.findings()
+        if f.code == "nonfinite_validation_loss"
+    )
+
+    assert finding.severity == Severity.CRITICAL
+    assert math.isinf(finding.evidence["loss"]) or math.isnan(
+        finding.evidence["loss"]
+    )
+
+
+def test_finite_validation_loss_does_not_trigger_nonfinite_finding():
+    monitor = LossMonitor()
+
+    monitor.record(val=1.25)
+
+    assert "nonfinite_validation_loss" not in codes(monitor)
+
+
 def test_loss_spike_is_detected():
     monitor = LossMonitor(
         spike_factor=3,
