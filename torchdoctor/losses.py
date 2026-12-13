@@ -55,6 +55,13 @@ class LossMonitor(Monitor):
         found = []
         train = list(self.train)
 
+        for step, value in self.val:
+            if not math.isfinite(value):
+                found.append(Finding(
+                    "nonfinite_validation_loss", Severity.CRITICAL, step,
+                    f"Validation loss is {value}.", "", {"loss": value},
+                    ["Check validation targets, model outputs and loss computation."]))
+
         for i, (step, value) in enumerate(train):
             if not math.isfinite(value):
                 found.append(Finding(
