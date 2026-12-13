@@ -6,6 +6,7 @@ so a GPU sync happens every N steps instead of every step.
 """
 import math
 from collections import deque
+from itertools import islice
 from statistics import mean, median
 
 import torch
@@ -26,6 +27,7 @@ class LossMonitor(Monitor):
         super().__init__(None, clock, every)
         self.train = deque(maxlen=max_history)     # (step, loss)
         self.val = []                              # (step, loss), usually few
+        self._val_train_means = []                 # one snapshot per validation
         self.spike_factor = spike_factor
         self.spike_window = spike_window
         self.min_history = min_history
@@ -38,16 +40,22 @@ class LossMonitor(Monitor):
         pass                      # nothing to hook: the user feeds us loss values
 
     def record(self, train=None, val=None):
-        step = self.clock.step
-        if train is not None and self._sampled():
-            self.train.append((step, _to_float(train)))
+        self._record_at(self.clock.step, train, val)
+
+    def _record_at(self, train_step, train, val):
+        if train is not None and train_step % self.every == 0:
+            self.train.append((train_step, _to_float(train)))
         if val is not None:
+            step = self.clock.step
             self.val.append((step, _to_float(val)))
+            # Later training observations can share this step or evict older ones.
+            self._val_train_means.append(self._train_around(step))
 
     # ---- helpers --------------------------------------------------------
     def _train_around(self, step, k=5):
         """Mean of the last k train losses at or before `step`."""
-        values = [v for s, v in self.train if s <= step and math.isfinite(v)][-k:]
+        eligible = (v for s, v in reversed(self.train) if s <= step and math.isfinite(v))
+        values = list(islice(eligible, k))
         return mean(values) if values else None
 
     # ---- diagnosis ------------------------------------------------------
@@ -99,18 +107,18 @@ class LossMonitor(Monitor):
 
     def _overfitting(self):
         p = self.overfit_patience
-        vals = [(s, v) for s, v in self.val if math.isfinite(v)]
+        vals = [(s, v, avg) for (s, v), avg in zip(self.val, self._val_train_means)
+                if math.isfinite(v)]
         if len(vals) < p + 1:
             return []
         best_i = min(range(len(vals)), key=lambda i: vals[i][1])
-        best_step, best_val = vals[best_i]
+        best_step, best_val, train_then = vals[best_i]
         recent = vals[-p:]
         if best_i > len(vals) - p - 1:
             return []             # the best evaluation is too recent to call it
-        if not all(v > best_val * (1 + self.overfit_margin) for _, v in recent):
+        if not all(v > best_val * (1 + self.overfit_margin) for _, v, _ in recent):
             return []
-        train_then = self._train_around(best_step)
-        train_now = self._train_around(vals[-1][0])
+        train_now = vals[-1][2]
         if train_then is None or train_now is None or train_now >= train_then:
             return []             # train loss is not still improving, so not classic overfitting
         return [Finding(

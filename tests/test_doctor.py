@@ -1,6 +1,10 @@
 
+import copy
+import gc
 import importlib
+import io
 import warnings
+import weakref
 
 import pytest
 import torch
@@ -188,6 +192,173 @@ def test_optimizer_step_runs_multiple_training_iterations():
     assert doctor.clock.step == 5
 
     doctor.remove()
+
+
+@pytest.mark.parametrize("order", ["before", "after"])
+@pytest.mark.parametrize("event,every", [(6, 1), (12, 2), (11, 2)])
+def test_loss_and_gradient_spikes_share_update_steps(order, event, every):
+    model = nn.Linear(1, 1, bias=False)
+    nn.init.ones_(model.weight)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    options = {"losses": {"every": every, "min_history": 5}}
+    with Doctor(model, optimizer, every=every, checks=["gradients", "losses"],
+                options=options) as doctor:
+        for i in range(event + 1):
+            optimizer.zero_grad()
+            scale = 100.0 if i == event else 1.0
+            loss = scale * model(torch.ones(8, 1)).square().mean()
+            loss.backward()
+            if order == "before":
+                doctor.record_loss(train=loss.detach())
+            optimizer.step()
+            if order == "after":
+                doctor.record_loss(train=loss.detach())
+
+        expected = {"gradient_spike": event, "loss_spike": event} if event % every == 0 else {}
+        assert {f.code: f.step for f in doctor.findings()} == expected
+        steps = list(range(0, event + 1, every))
+        assert [r["step"] for r in doctor.monitors["gradients"].history] == steps
+        assert list(doctor.monitors["losses"].train) == [
+            (s, 100.0 if s == event else 1.0) for s in steps
+        ]
+        assert doctor.clock.step == event + 1
+        report = doctor.report()
+        assert f"Steps observed: {event + 1}" in report
+        for code in expected:
+            assert f"{code} (step {event})" in report
+
+
+def test_loss_context_across_evaluation_accumulation_and_missing_records():
+    model = nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    x = torch.ones(1, 1)
+    with Doctor(model, optimizer, checks=["losses"]) as doctor:
+        model(x).sum().backward()
+        optimizer.step()
+        model.eval()
+        with torch.no_grad():
+            model(x)
+        doctor.record_loss(val=0.9)
+        doctor.record_loss(train=1.0, val=0.8)
+        doctor.record_loss(train=2.0)
+
+        model.train()
+        optimizer.zero_grad()
+        for value in (3.0, 4.0):
+            model(x).sum().backward()
+            doctor.record_loss(train=value)
+        optimizer.step()
+        for _ in range(2):
+            optimizer.zero_grad()
+            model(x).sum().backward()
+            optimizer.step()
+        doctor.record_loss(train=5.0)
+
+        losses = doctor.monitors["losses"]
+        assert list(losses.train) == [(0, 1.0), (0, 2.0), (1, 3.0), (1, 4.0), (3, 5.0)]
+        assert losses.val == [(1, 0.9), (1, 0.8)]
+
+
+def test_loss_sampling_is_independent_and_skips_conversion():
+    model = nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    with Doctor(model, optimizer, every=2, checks=["gradients", "losses"],
+                options={"losses": {"every": 3}}) as doctor:
+        for i in range(5):
+            optimizer.zero_grad()
+            model(torch.ones(1, 1)).sum().backward()
+            optimizer.step()
+            # A multi-element tensor would raise if converted to a scalar.
+            doctor.record_loss(train=i if i % 3 == 0 else torch.ones(2), val=i)
+
+        assert [r["step"] for r in doctor.monitors["gradients"].history] == [0, 2, 4]
+        assert list(doctor.monitors["losses"].train) == [(0, 0), (3, 3)]
+        assert doctor.monitors["losses"].val == [(i + 1, i) for i in range(5)]
+
+
+def test_loss_context_after_failed_and_skipped_updates():
+    model = nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+
+    def fail():
+        raise RuntimeError("failed update")
+
+    with Doctor(model, optimizer, checks=["losses"]) as doctor:
+        optimizer.step()
+        with pytest.raises(RuntimeError, match="failed update"):
+            optimizer.step(fail)
+        doctor.record_loss(train=1.0)
+        optimizer.step()
+        # Simulate a scaler skipping optimizer.step() after backward.
+        model(torch.ones(1, 1)).sum().backward()
+        doctor.record_loss(train=2.0)
+        assert doctor.clock.step == 2
+        optimizer.zero_grad()
+        model(torch.ones(1, 1)).sum().backward()
+        optimizer.step()
+        doctor.record_loss(train=3.0)
+        assert list(doctor.monitors["losses"].train) == [(1, 1.0), (2, 2.0), (2, 3.0)]
+
+
+def test_loss_forward_hook_lifetime_and_manual_steps():
+    model = make_model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    with Doctor(model, checks=["losses"]) as manual:
+        assert not model._forward_pre_hooks
+        manual.step()
+        manual.record_loss(train=1.0)
+        assert list(manual.monitors["losses"].train) == [(1, 1.0)]
+    with Doctor(model, optimizer, checks=["gradients"]):
+        assert not model._forward_pre_hooks
+
+    doctor = Doctor(model, optimizer, checks=["losses"])
+    with doctor:
+        doctor.attach()
+        assert len(model._forward_pre_hooks) == 1
+        optimizer.step()
+    assert not model._forward_pre_hooks
+    with doctor:
+        doctor.record_loss(train=1.0)
+        optimizer.step()
+        doctor.step()
+        doctor.record_loss(train=2.0)
+        assert list(doctor.monitors["losses"].train) == [(1, 1.0), (3, 2.0)]
+    assert not model._forward_pre_hooks
+
+
+@pytest.mark.parametrize("method", ["deepcopy", "serialization"])
+def test_loss_hook_copies_are_independent(method):
+    model = make_model()
+    optimizer = torch.optim.Adam(model.parameters())
+    x = torch.ones(2, 4)
+    with Doctor(model, optimizer, checks=["losses"]) as doctor:
+        model(x).sum().backward()
+        optimizer.step()
+        if method == "deepcopy":
+            memo = {}
+            replica = copy.deepcopy(model, memo)
+            assert id(doctor) not in memo
+            assert id(optimizer) not in memo
+            del memo
+        else:
+            # Whole-model saving must not traverse the Doctor's configuration.
+            doctor.options["unpicklable"] = lambda: None
+            buffer = io.BytesIO()
+            torch.save(model, buffer)
+            buffer.seek(0)
+            replica = torch.load(buffer, weights_only=False)
+
+        output = replica(x)
+        doctor.record_loss(train=1.0)
+        assert list(doctor.monitors["losses"].train) == [(0, 1.0)]
+
+    assert not model._forward_pre_hooks
+    refs = weakref.ref(doctor), weakref.ref(optimizer)
+    del doctor, optimizer
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+    torch.testing.assert_close(output, model(x))
+    torch.testing.assert_close(replica(x), model(x))
 
 
 def test_attach_is_idempotent():
@@ -466,6 +637,35 @@ def test_optimizer_hook_registration_rolls_back_pre_hook(monkeypatch):
     assert removed == [True]
     assert doctor._optimizer_handles == []
     assert doctor._attached is False
+
+
+def test_forward_pre_hook_failure_rolls_back_and_allows_retry(monkeypatch):
+    model = make_model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    doctor = Doctor(model, optimizer, checks=["activations", "losses"])
+
+    def unsupported(hook):
+        assert len(optimizer._optimizer_step_pre_hooks) == 1
+        assert len(optimizer._optimizer_step_post_hooks) == 1
+        raise RuntimeError("unsupported model")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "register_forward_pre_hook", unsupported)
+        with pytest.raises(RuntimeError, match="forward pre-hook.*losses") as error:
+            doctor.attach()
+        assert str(error.value.__cause__) == "unsupported model"
+
+    assert not optimizer._optimizer_step_pre_hooks
+    assert not optimizer._optimizer_step_post_hooks
+    assert not model._forward_pre_hooks
+    assert not model[1]._forward_hooks
+    assert not doctor._attached and not doctor._optimizer_handles
+    assert doctor._forward_handle is None
+    with doctor:
+        optimizer.step()
+        doctor.record_loss(train=1.0)
+        assert doctor.clock.step == 1
+        assert list(doctor.monitors["losses"].train) == [(0, 1.0)]
 
 
 def test_remove_continues_when_monitor_cleanup_fails():

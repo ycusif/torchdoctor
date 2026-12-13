@@ -12,6 +12,10 @@ Usage:
         doctor.record_loss(train=loss)
     print(doctor.report())
 
+When each batch calls the root model in training mode, recording immediately
+before or after optimizer.step() uses the same zero-based training loss step
+and sampling decision. The clock counts completed optimizer.step() calls.
+
 With optimizer=None only activations, numerics and losses are available.
 Call doctor.step() once per training iteration yourself.
 """
@@ -25,6 +29,17 @@ from .losses import LossMonitor
 from .numerics import NumericsMonitor
 from .report import health_of, render_report
 from .updates import UpdateMonitor
+
+
+class _LossStepContext:
+    """Keep the model's forward hook independent of Doctor and its optimizer."""
+
+    def __init__(self):
+        self.last_completed_step = None
+
+    def __call__(self, module, inputs):
+        if module.training:
+            self.last_completed_step = None
 
 
 class Doctor:
@@ -58,6 +73,8 @@ class Doctor:
         self.clock = Clock()
         self.monitors = {}
         self._optimizer_handles = []
+        self._forward_handle = None
+        self._loss_context = _LossStepContext()
         self._attached = False
 
     # ---- lifecycle ------------------------------------------------------
@@ -137,6 +154,18 @@ class Doctor:
                 )
                 self._optimizer_handles.append(handle)
 
+                if "losses" in self.monitors:
+                    try:
+                        self._forward_handle = self.model.register_forward_pre_hook(
+                            self._loss_context
+                        )
+                    except (AttributeError, RuntimeError, TypeError) as exc:
+                        raise RuntimeError(
+                            "Cannot register the root model forward pre-hook required "
+                            "for optimizer-backed losses. Use a model that supports "
+                            "forward pre-hooks or omit 'losses' from checks."
+                        ) from exc
+
             self._attached = True
 
         except Exception:
@@ -170,9 +199,13 @@ class Doctor:
             except Exception as exc:
                 errors.append(exc)
 
-        # Attempt every optimizer hook cleanup.
+        # Attempt every Doctor hook cleanup.
         handles = self._optimizer_handles
         self._optimizer_handles = []
+        if self._forward_handle is not None:
+            handles.append(self._forward_handle)
+            self._forward_handle = None
+        self._loss_context.last_completed_step = None
 
         for handle in reversed(handles):
             try:
@@ -195,6 +228,7 @@ class Doctor:
     # ---- stepping -------------------------------------------------------
 
     def _before_step(self, optimizer, args, kwargs):
+        self._loss_context.last_completed_step = None
         for monitor in self.monitors.values():
             monitor.before_optimizer_step()
 
@@ -202,10 +236,13 @@ class Doctor:
         for monitor in self.monitors.values():
             monitor.after_optimizer_step()
 
+        completed_step = self.clock.step
         self.step()
+        self._loss_context.last_completed_step = completed_step
 
     def step(self):
         """Finish one training step."""
+        self._loss_context.last_completed_step = None
         for monitor in self.monitors.values():
             monitor.end_step()
 
@@ -214,10 +251,17 @@ class Doctor:
     # ---- user API -------------------------------------------------------
 
     def record_loss(self, train=None, val=None):
+        """Record training loss before or after the optimizer update.
+
+        The completed zero-based update remains current for training loss until
+        the next training-mode root model call. Direct forward() calls bypass
+        this boundary. Validation uses the clock at recording.
+        """
         monitor = self.monitors.get("losses")
 
         if monitor is not None:
-            monitor.record(train=train, val=val)
+            step = self._loss_context.last_completed_step
+            monitor._record_at(self.clock.step if step is None else step, train, val)
 
     def findings(self):
         collected = []
