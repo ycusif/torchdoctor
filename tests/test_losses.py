@@ -148,6 +148,31 @@ def test_overfitting_is_detected():
     assert finding.evidence["train_now"] < finding.evidence["train_at_best"]
 
 
+@pytest.mark.parametrize("max_history,expected_now", [(2, 1.0), (100, 2.0)])
+def test_overfitting_uses_history_at_each_validation(max_history, expected_now):
+    monitor = LossMonitor(overfit_patience=1, max_history=max_history)
+    monitor.record(train=4.0, val=1.0)
+    monitor.record(train=2.0, val=float("nan"))
+    monitor.record(train=0.0, val=2.0)
+    # Same step, but recorded after validation. A small deque also evicts the originals.
+    monitor.record(train=100.0)
+    monitor.record(train=100.0)
+
+    finding = next(f for f in monitor.findings() if f.code == "overfitting")
+    assert finding.evidence["train_at_best"] == 4.0
+    assert finding.evidence["train_now"] == expected_now
+
+
+def test_later_training_cannot_supply_missing_validation_baseline():
+    monitor = LossMonitor(overfit_patience=1)
+    monitor.record(val=1.0)
+    monitor.record(train=4.0)
+    monitor.step()
+    monitor.record(train=2.0, val=2.0)
+
+    assert "overfitting" not in codes(monitor)
+
+
 def test_overfitting_is_not_reported_when_training_loss_is_not_improving():
     monitor = LossMonitor(
         overfit_patience=2,

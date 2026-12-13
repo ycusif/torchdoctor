@@ -106,7 +106,25 @@ doctor.remove()
 
 `every` controls the monitoring frequency for activation, gradient, and weight-update checks. Loss and numerical monitoring use their own configured frequencies.
 
-TorchDoctor automatically tracks optimizer steps when an optimizer is supplied.
+With an optimizer attached, the clock counts completed `optimizer.step()` calls.
+Training losses and gradients use zero-based update numbers. Call
+`doctor.record_loss(train=loss)`
+either before `optimizer.step()` or afterward, before the next training-mode
+`model(...)` call. Both orders now sample and label the first update as step 0,
+even though the clock reads 1 after the update. Earlier versions used step 1
+for that post-update loss, shifting which losses were sampled.
+
+Each sampled call keeps a separate observation, including during gradient
+accumulation. Automatic before-step attribution assumes each batch calls the
+root model in training mode. TorchDoctor cannot distinguish training in
+`model.eval()` mode from validation, so those forwards preserve the previous
+update. In that case, record training loss immediately after `optimizer.step()`.
+Calling `model.forward()` directly bypasses the hook. An extra training-mode
+`model(...)` call starts the next update, so delayed losses can be misattributed.
+
+Validation losses are always recorded at the current clock value. Overfitting
+comparisons use the last five available finite training losses at each validation,
+including a sampled training loss supplied in the same call.
 
 You can also use `Doctor` as a context manager to ensure monitoring hooks are removed when the block exits:
 
@@ -274,12 +292,17 @@ until `step()` or `findings()` resolves pending checks; `remove()` releases it.
 Use the context manager to clean up after training errors. Removing a monitor
 discards unfinished checks and snapshots, while completed history remains.
 
-With AMP, a skipped optimizer step does not advance the diagnostic clock or
-collect gradient/update statistics. Resolve pending numerical observations with
-`doctor.findings()` when inspecting such a skipped step. Input attribution uses
-detached references, so later in-place mutations can affect reported input
-finiteness. Numerical output checks currently inspect floating-point tensors,
-not complex outputs. Functional operations outside leaf modules are not hooked.
+With AMP, when the scaler skips the `optimizer.step()` call, the clock stays
+unchanged and gradient/update checks do not run. Resolve pending numerical
+observations with `doctor.findings()` when inspecting such a skipped step.
+Some fused optimizers still run their step hooks when overflow prevents a
+parameter update. In this case, the diagnostic clock advances and sampling can
+shift. This is a known limitation that the loss attribution fix does not address.
+
+Input attribution uses detached references, so later in-place mutations can
+affect reported input finiteness. Numerical output checks currently inspect
+floating-point tensors, not complex outputs. Functional operations outside
+leaf modules are not hooked.
 
 ## Tests and reproducible benchmarks
 
