@@ -1,5 +1,6 @@
 
 import pytest
+import torch
 
 from torchdoctor.core import Severity
 from torchdoctor.datasets import DatasetAnalyzer
@@ -47,6 +48,39 @@ def test_balanced_classes():
     )
 
     assert analyzer.findings() == []
+
+
+def _assert_label_parity(values, allowed_labels=None):
+    tensor = torch.tensor(values, dtype=torch.long)
+
+    def analyze(labels):
+        return DatasetAnalyzer(labels=labels, allowed_labels=allowed_labels).findings()
+
+    expected = analyze(values)
+    assert analyze(tensor) == expected
+    assert analyze(tensor.tolist()) == expected
+    return expected
+
+
+@pytest.mark.parametrize("values, expected_codes", [
+    ([0] * 9 + [1], ["class_imbalance"]),
+    ([0] * 10, ["single_class_dataset"]),
+    ([0] * 5 + [1] * 5, []),
+    ([], []),
+])
+def test_class_distribution_matches_across_label_formats(values, expected_codes):
+    findings = _assert_label_parity(values)
+
+    assert [f.code for f in findings] == expected_codes
+
+
+def test_invalid_labels_match_across_label_formats():
+    findings = _assert_label_parity([0, 0, 0, 1, 2, 2], allowed_labels={0, 1})
+    evidence = {f.code: f.evidence for f in findings}
+
+    assert set(evidence) == {"class_imbalance", "invalid_labels"}
+    assert evidence["class_imbalance"]["class_counts"] == {0: 3, 1: 1}
+    assert evidence["invalid_labels"] == {"invalid_count": 2, "invalid_values": [2]}
 
 
 def test_invalid_labels_detected():
@@ -117,8 +151,6 @@ def test_single_class_dataset_detected():
 
 
 def test_duplicate_tensors_detected():
-    import torch
-
     first = torch.tensor([1.0, 2.0, 3.0])
     second = torch.tensor([1.0, 2.0, 3.0])
     third = torch.tensor([4.0, 5.0, 6.0])
