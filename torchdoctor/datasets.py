@@ -70,8 +70,12 @@ class DatasetAnalyzer:
             results.extend(self._check_duplicates())
 
         if self.labels is not None:
-            results.extend(self._check_imbalance())
-            results.extend(self._check_labels())
+            labels = self.labels
+            if isinstance(labels, torch.Tensor) and labels.ndim == 1:
+                # Iterating a tensor yields scalar tensors that hash by identity.
+                labels = labels.tolist()
+            results.extend(self._check_imbalance(labels))
+            results.extend(self._check_labels(labels))
 
         if self.train_samples is not None and self.val_samples is not None:
             results.extend(self._check_leakage())
@@ -110,12 +114,12 @@ class DatasetAnalyzer:
             )
         ]
 
-    def _get_valid_labels(self):
+    def _get_valid_labels(self, labels):
         """Return labels eligible for class-distribution analysis."""
 
         return [
             label
-            for label in self.labels
+            for label in labels
             if label is not None
             and (
                 self.allowed_labels is None
@@ -123,8 +127,8 @@ class DatasetAnalyzer:
             )
         ]
 
-    def _check_imbalance(self):
-        valid_labels = self._get_valid_labels()
+    def _check_imbalance(self, labels):
+        valid_labels = self._get_valid_labels(labels)
         counts = Counter(valid_labels)
 
         if not counts:
@@ -176,10 +180,10 @@ class DatasetAnalyzer:
             )
         ]
 
-    def _check_labels(self):
+    def _check_labels(self, labels):
         invalid = [
             label
-            for label in self.labels
+            for label in labels
             if label is None
             or (
                 self.allowed_labels is not None
